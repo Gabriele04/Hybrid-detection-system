@@ -2,4 +2,5 @@
 Bachelor's thesis project: two-stage hybrid hospital video surveillance system based on YOLO and MLLM
 
 
-In order to run this sistem, you have to run `hybrid_detecion_system.py`
+In order to start,  create a `resources` directory in wich you put your video files and run `hybrid_detecion_system.py`.
+
