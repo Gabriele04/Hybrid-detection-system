@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sorveglianza MLLM</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .video-container { position: relative; display: inline-block; width: 100%; }
+        video { width: 100%; height: auto; background-color: black; border-radius: 0.5rem; }
+        canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+    </style>
+</head>
+<body class="bg-gray-900 text-white h-screen flex flex-col overflow-hidden">
+
+    <header class="bg-gray-800 p-4 shadow-md border-b border-gray-700 flex justify-between items-center">
+        <h1 class="text-2xl font-bold text-blue-400">YOLO + MLLM</h1>
+    </header>
+
+    <main class="flex-1 flex overflow-hidden">
+
+        <!-- PANNELLO SINISTRO: Lista Video -->
+        <aside class="w-1/5 bg-gray-800 border-r border-gray-700 p-4 flex flex-col">
+            <h2 class="text-lg font-semibold mb-4 text-gray-300">Registrazioni</h2>
+            <ul class="flex-1 overflow-y-auto space-y-2">
+                {% for v in videos %}
+                <li>
+                    <button onclick="loadVideo('{{ v.video }}', '{{ v.json }}')"
+                            class="w-full text-left p-3 bg-gray-700 hover:bg-blue-600 rounded transition duration-200 truncate">
+                        {{ v.video }}
+                    </button>
+                </li>
+                {% endfor %}
+                {% if not videos %}
+                <p class="text-gray-500 text-sm italic">Nessun file trovato in /data</p>
+                {% endif %}
+            </ul>
+        </aside>
+
+        <!-- PANNELLO CENTRALE: Player -->
+        <section class="w-3/5 p-6 flex flex-col bg-gray-900">
+            <h2 id="video-title" class="text-xl font-semibold mb-4 text-gray-300">Seleziona un video...</h2>
+
+            <div class="video-container shadow-2xl ring-1 ring-gray-700 rounded-lg">
+                <video id="video-player" controls preload="auto"></video>
+                <canvas id="overlay-canvas"></canvas>
+            </div>
+
+            <div class="mt-4 flex justify-between text-sm text-gray-400">
+                <span id="frame-counter">Frame: 0</span>
+                <span id="fps-display">FPS: --</span>
+            </div>
+        </section>
+
+        <!-- PANNELLO DESTRO: Debugging MLLM -->
+        <aside class="w-1/5 bg-gray-800 border-l border-gray-700 p-4 flex flex-col">
+            <h2 class="text-lg font-semibold mb-4 text-gray-300">Analisi YOLO + MLLM</h2>
+            <div id="mllm-results" class="flex-1 overflow-y-auto p-4 bg-gray-900 rounded border border-gray-700 shadow-inner">
+                <p class="text-green-500 font-mono text-sm">Nessuna anomalia....</p>
+            </div>
+        </aside>
+
+    </main>
+
+    <script>
+    const video = document.getElementById('video-player');
+    const canvas = document.getElementById('overlay-canvas');
+    const ctx = canvas.getContext('2d');
+    const resultsPanel = document.getElementById('mllm-results');
+    const frameCounter = document.getElementById('frame-counter');
+    const fpsDisplay = document.getElementById('fps-display');
+
+    let currentMetadata = null;
+    let videoFPS = 30;
+
+    // sincronizza dimensioni interne del canvas con quelle reali del video
+    video.addEventListener('loadedmetadata', () => {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+    });
+
+    // aggiorna il canvas ad ogni frame/avanzamento del video
+    video.addEventListener('timeupdate', () => {
+        if (!currentMetadata) return;
+
+        // calcolo corretto del frame corrente
+        const currentFrame = Math.floor(video.currentTime * videoFPS);
+        frameCounter.innerText = `Frame: ${currentFrame}`;
+
+        // pulisci il canvas ad ogni aggiornamento
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        let activeAnomaly = null;
+
+        // cerca un anomalia per il frame attuale
+        for (let anomaly of currentMetadata.anomalies) {
+            if (currentFrame >= anomaly.start_frame && currentFrame <= anomaly.end_frame) {
+                activeAnomaly = anomaly;
+                break;
+            }
+        }
+
+        if (activeAnomaly) {
+            drawBoundingBox(activeAnomaly);
+            updatePanel(activeAnomaly);
+        } else {
+            resetPanel();
+        }
+    });
+
+    function drawBoundingBox(anomaly) {
+        const box = anomaly.target_box || anomaly.yolo_target_box;
+        if (!box || box.length !== 4) return;
+
+        const [x1, y1, x2, y2] = box;
+        const width = x2 - x1;
+        const height = y2 - y1;
+
+        // disegna rettangolo rosso
+        ctx.strokeStyle = '#ff0000';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(x1, y1, width, height);
+
+        // disegna sfondo dell'etichetta
+        ctx.font = '20px Arial';
+        const textWidth = ctx.measureText(anomaly.event_type).width;
+        ctx.fillStyle = '#ff0000';
+        ctx.fillRect(x1, y1 - 30, textWidth + 20, 30);
+
+        // disegna testo dell'etichetta
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(anomaly.event_type, x1 + 10, y1 - 8);
+    }
+
+    function updatePanel(anomaly) {
+        if (resultsPanel.getAttribute('data-current-anomaly') !== anomaly.start_frame.toString()) {
+            resultsPanel.setAttribute('data-current-anomaly', anomaly.start_frame.toString());
+
+            const formattedOutput = anomaly.mllm_output.replace(/\n/g, '<br>');
+
+            resultsPanel.innerHTML = `
+                <div class="border-l-4 border-red-500 pl-3 mb-4">
+                    <h3 class="text-red-500 font-bold text-lg">&lt;!&gt; ${anomaly.event_type}</h3>
+                    <span class="text-xs text-gray-400">Frame: ${anomaly.start_frame} - ${anomaly.end_frame}</span>
+                </div>
+                <div class="text-sm text-gray-300 font-mono bg-gray-800 p-3 rounded leading-relaxed">
+                    ${formattedOutput}
+                </div>
+            `;
+        }
+    }
+
+    function resetPanel() {
+        if (resultsPanel.getAttribute('data-current-anomaly') !== 'none') {
+            resultsPanel.setAttribute('data-current-anomaly', 'none');
+            resultsPanel.innerHTML = `<p class="text-green-500 font-mono text-sm">Nessuna anomalia rilevata nel frame corrente.</p>`;
+        }
+    }
+
+    async function loadVideo(videoFile, jsonFile) {
+        document.getElementById('video-title').innerText = `Analisi: ${videoFile}`;
+
+        try {
+            const response = await fetch(`/resources/${jsonFile}`);
+            currentMetadata = await response.json();
+            videoFPS = currentMetadata.fps || 30;
+            fpsDisplay.innerText = `FPS: ${videoFPS}`;
+        } catch (error) {
+            console.error("Errore nel caricamento del JSON", error);
+            alert("File JSON non trovato o non valido.");
+            return;
+        }
+
+        video.src = `/resources/${videoFile}`;
+        video.play();
+    }
+</script>
+</body>
+</html>
